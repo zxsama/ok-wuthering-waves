@@ -5,6 +5,7 @@ from functools import wraps
 from typing import Any
 
 from ok.task.exceptions import FinishedException, TaskDisabledException
+from extensions.boss_rewards import BossRewardError
 
 
 RETRY_COUNT = "Daily Task Failure Retries"
@@ -53,7 +54,7 @@ def install_daily_task_retry(task: Any) -> None:
             except (TaskDisabledException, FinishedException):
                 raise
             except Exception as exc:
-                if attempt == retries:
+                if attempt == retries or isinstance(exc, BossRewardError):
                     save_failure = getattr(task, 'save_daily_failure_frame', None)
                     if save_failure is not None:
                         check_stopped(active_task)

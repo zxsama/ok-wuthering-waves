@@ -9,6 +9,10 @@ from src.task.BaseCombatTask import BaseCombatTask, CharDeadException, CharReviv
 from src.task.WWOneTimeTask import WWOneTimeTask
 from ok import find_boxes_by_name
 from src.task.task_icons import task_icon
+from ok.task.exceptions import FinishedException
+from extensions.boss_rewards import (
+    BossRewardError, boss_rewards_enabled, claim_boss_reward, confirm_boss_restart, install_boss_reward_support,
+)
 
 logger = Logger.get_logger(__name__)
 
@@ -86,12 +90,20 @@ class FarmEchoTask(WWOneTimeTask, BaseCombatTask):
             '罗蕾莱': {'name': r'(罗蕾莱|夜之女皇)', 'set_night': True},
         }
         self.is_revived = False
+        install_boss_reward_support(self)
 
     def on_combat_check(self):
-        if not self._in_realm:
+        if not self._in_realm and not boss_rewards_enabled(self):
             self.incr_drop(self.pick_f(handle_claim=True))
         self.in_realm_check(20)
         return True
+
+    def pick_f(self, handle_claim=True):
+        # The pickup search paths use this generic interaction. A paid reward
+        # requires the Absorb prompt, even when the search found an Echo via YOLO.
+        if handle_claim and boss_rewards_enabled(self):
+            return self.pick_echo()
+        return super().pick_f(handle_claim=handle_claim)
 
     def _unbuffed_non_main_target(self, current_char, candidates):
         # 刷声骸以主C输出为主：奶没带变奏时不去切另一个没增益的奶，直接回主C
@@ -129,11 +141,16 @@ class FarmEchoTask(WWOneTimeTask, BaseCombatTask):
             self.start_time = time.time()
         WWOneTimeTask.run(self)
         self.use_liberation = self.config.get('Use Liberation')
+        starting_stamina_used = self.info.get('used stamina', 0)
         try:
             return self.do_run()
         except TaskDisabledException as e:
             pass
+        except (BossRewardError, FinishedException):
+            raise
         except Exception as e:
+            if self.info.get('used stamina', 0) != starting_stamina_used:
+                raise BossRewardError('A boss reward was already claimed; stopping without replaying paid rounds') from e
             logger.error('farm 4c error, try handle monthly card', e)
             # 有上限: 认不出的双按钮弹窗会被当成领奖弹窗关掉, 重进后又弹, 无限循环 (#1649)
             if retries > 0 and (self.handle_claim_button() or self.handle_monthly_card()
@@ -145,6 +162,7 @@ class FarmEchoTask(WWOneTimeTask, BaseCombatTask):
     def do_run(self, max_recovery_retries=3):
         count = 0
         recovery_retries = 0
+        reward_restarted = False
         self.realm_entry_at_heal_point = False
         self._in_realm = self.in_realm()
         self.manage_boss_parameters()
@@ -157,10 +175,18 @@ class FarmEchoTask(WWOneTimeTask, BaseCombatTask):
             self.teleport_to_configured_boss_and_prepare()
         while count < self.config.get("Repeat Farm Count", 0):
             round_start_count = count
+            restart_completed = reward_restarted
+            reward_restarted = False
             try:
                 self.in_realm_check(60)
                 self.log_debug(f'start farming {count} {self._in_realm}')
-                if not self.is_revived:
+                if restart_completed:
+                    self._in_realm = True
+                    self.init_parameters()
+                    self._just_entered_boss_realm = True
+                    if self.config.get('Boss') == 'Nameless Explorer':
+                        self._approach_unnamed_explorer_after_restart()
+                elif not self.is_revived:
                     self.manage_boss_interactions()
                 else:
                     self.is_revived = False
@@ -199,6 +225,8 @@ class FarmEchoTask(WWOneTimeTask, BaseCombatTask):
                 self.check_boss_name()
 
                 self.combat_once(wait_combat_time=5, raise_if_not_found=False)
+                if self.is_revived:
+                    raise CharRevivedException('open-world recovery completed')
 
                 if self.pick_echo():
                     logger.info(f'farm echo on the face')
@@ -217,7 +245,12 @@ class FarmEchoTask(WWOneTimeTask, BaseCombatTask):
                         dropped = self.walk_find_echo()
                         logger.info(f'farm echo walk_find_echo {dropped}')
                 self.incr_drop(dropped)
-                if not self.bypass_end_wait:
+                if boss_rewards_enabled(self):
+                    if not dropped:
+                        raise BossRewardError('Echo absorption was not confirmed; stopping before claiming rewards')
+                    reward_restarted = claim_boss_reward(
+                        self, has_more_rounds=count < self.config.get('Repeat Farm Count', 0))
+                if not reward_restarted and not self.bypass_end_wait:
                     if dropped and not self._has_treasure:
                         self.wait_until(self.in_combat, raise_if_not_found=False, time_out=5)
                     else:
@@ -237,7 +270,7 @@ class FarmEchoTask(WWOneTimeTask, BaseCombatTask):
                 self.realm_entry_at_heal_point = True  # 恢复后站在信标上; 走大世界进本时会被重置
                 self.teleport_to_configured_boss_and_prepare()
                 continue
-            except (TaskDisabledException, CharDeadException):
+            except (TaskDisabledException, CharDeadException, BossRewardError, FinishedException):
                 raise
             except Exception as e:
                 if self.should_reteleport_after_farm_exception():
@@ -392,8 +425,11 @@ class FarmEchoTask(WWOneTimeTask, BaseCombatTask):
 
     def click_solo_challenge(self):
         self.click(0.880, 0.911, after_sleep=2)
+        if boss_rewards_enabled(self):
+            confirm_boss_restart(self)
+            return
         # 结晶波片(含备用)不足时, 进队伍界面前会弹「无法获取奖励, 是否继续进入」;
-        # 勾选本次登录不再提示并确认, 刷声骸不需要领奖励. 弹窗点击后立即出现, 不弹时只多等 1 秒
+        # 保留旧模式的勾选确认流程. 弹窗点击后立即出现, 不弹时只多等 1 秒
         self.wait_click_skip_dialog_confirm(time_out=1)
 
     def handle_boss_restart_after_treasure(self):
@@ -471,7 +507,12 @@ class FarmEchoTask(WWOneTimeTask, BaseCombatTask):
                     self.sleep(2)
                 if self.in_world():
                     self.log_debug('manage_boss_interactions Lady of the Sea self.in_world()')
-                    self.pick_f()
+                    if boss_rewards_enabled(self):
+                        self.pick_f(handle_claim=False)
+                        if not confirm_boss_restart(self):
+                            self.handle_claim_button()
+                    else:
+                        self.pick_f()
                     self.sleep(2)
                     self.wait_in_team_and_world(time_out=120)
                     self.sleep(2)
@@ -499,16 +540,20 @@ class FarmEchoTask(WWOneTimeTask, BaseCombatTask):
                 self.run_until(lambda: self.in_combat() or self.find_treasure_icon(), 'w', time_out=12, running=True,
                                target=True)
             else:
-                # 无铭探索者重新挑战后，boss在前方一段距离处刷新，需主动向前跑靠近触发战斗
-                self.run_until(lambda: self.in_combat(), 'w', time_out=8, running=True, target=True)
-                if not self.in_combat():
-                    # 向前跑仍未触发战斗，回退到小地图导航
-                    self.go_to_boss_minimap(time_out=10)
+                self._approach_unnamed_explorer_after_restart()
             self.execute_treasure_hunt()
         # 等待进入战斗，无铭探索者可能需要更长时间
         self.wait_until(
             self.in_combat, raise_if_not_found=False, time_out=10
         )
+
+    def _approach_unnamed_explorer_after_restart(self):
+        if self.in_combat():
+            return
+        # 领奖后的重开只需主动靠近，不能再次操作重开入口或传送。
+        self.run_until(self.in_combat, 'w', time_out=8, running=True, target=True)
+        if not self.in_combat():
+            self.go_to_boss_minimap(time_out=10)
 
     def init_parameters(self):
         self.target_enemy_time_out = 3 if self._in_realm else 1.2
@@ -689,7 +734,7 @@ class FarmEchoTask(WWOneTimeTask, BaseCombatTask):
             self.scroll_relative(0.5, 0.5, 1)
             self.sleep(0.2)
             self.send_key('f')
-            if self.handle_claim_button():
+            if (not boss_rewards_enabled(self) or not confirm_boss_restart(self)) and self.handle_claim_button():
                 self._has_treasure = True
 
     def walk_to_treasure_and_restart(self):
