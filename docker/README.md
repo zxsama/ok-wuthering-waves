@@ -183,13 +183,12 @@ Docker `json-file` log at 10 MiB, retaining five files by default. Override
 ## Current limits
 
 - Earlier runtime versions completed the real cloud-game flow under Docker
-  Xvfb/noVNC at 1280×720. The ok-script 3.0.7 upgrade still requires a fresh
-  Linux image build and end-to-end verification.
+  Xvfb/noVNC at 1280×720. End-to-end checks require an enrolled account.
 - The initial image targets `linux/amd64`, matching the Google Chrome package
   used by this Dockerfile. Other architectures need a separate browser image.
 - The image pins the Linux runtime, including headless OpenCV, OCR and OpenVINO.
   Qt is deliberately absent because the runner uses ok-script's headless core.
-- `ok-script==3.0.7` incorrectly declares native Windows input/audio packages
+- `ok-script==3.0.18` incorrectly declares native Windows input/audio packages
   for every platform. During the image build, the exact upstream wheel is
   checked against a fixed SHA-256 and a copied wheel has only those unused
   dependency declarations removed. Two device-backend aggregate initializers
@@ -201,7 +200,7 @@ Docker `json-file` log at 10 MiB, retaining five files by default. Override
 - ok-script 3.0.7 removed its Web UI and web extra. The cloud management UI is
   retained locally in `extensions/cloud/management_web`, with its original
   license, fixed artifact hash and modifications documented in `UPSTREAM.md`.
-  It uses the current 3.0.7 core and explicit FastAPI/Uvicorn dependencies.
+  It uses the 3.0.18 core and explicit FastAPI/Uvicorn dependencies.
 - CAPTCHA, account verification, payment, and other sensitive dialogs remain
   manual operations.
 - The management UI and noVNC are safe by default only because both port

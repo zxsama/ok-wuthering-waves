@@ -116,6 +116,7 @@ def test_web_config_keeps_upstream_tasks_and_adds_character_team_tab(tmp_path):
         CHARACTER_CODE_WEB_TAB,
     ]
     assert result["config_folder"] == str(tmp_path / "configs")
+    assert result["daily_failure_image"] == str(tmp_path / "screenshots" / "daily_failure.png")
     assert "gui" not in result
     assert result["gui_icon"] == "icons/icon.png"
     assert "update_pyappify" not in result
@@ -185,7 +186,7 @@ def test_cloud_index_has_single_workspace_with_shared_run_controls():
     assert "okww-docker-version" in elements
 
 
-def test_manual_docker_update_http_statuses(tmp_path, monkeypatch):
+def test_manual_docker_update_http_statuses(tmp_path, monkeypatch, isolated_ok_globals):
     from fastapi.testclient import TestClient
 
     from extensions.cloud.web_service import create_cloud_web_app

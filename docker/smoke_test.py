@@ -9,6 +9,7 @@ import cv2
 import fastapi
 import numpy
 import onnxocr
+from opencc import OpenCC
 import openvino
 import uvicorn
 from ok import OK, windows_graphics_available
@@ -29,7 +30,9 @@ from src.task.DailyTask import DailyTask
 from src.task.MouseResetTask import MouseResetTask
 
 
-assert importlib.metadata.version("ok-script") == "3.0.7"
+assert importlib.metadata.version("ok-script") == "3.0.18"
+assert importlib.metadata.version("pyappify") == "1.0.21"
+assert OpenCC("t2s").convert("鳴潮") == "鸣潮"
 assert cv2.__version__
 assert numpy.__version__
 assert openvino.__version__

@@ -87,6 +87,7 @@ class CloudSession:
             self.open(force_visible=True)
         deadline = self.clock() + self.settings.login_timeout_seconds
         landing_requested = False
+        network_retried = False
         while True:
             page_state = self.adapter.observe()
             if page_state in _AUTHENTICATED_STATES:
@@ -96,12 +97,18 @@ class CloudSession:
             if page_state == CloudPageState.LANDING:
                 self._set_state(CloudSessionState.REQUESTING_GAME, page_state)
                 if not landing_requested:
-                    self.adapter.request_game()
+                    interruption = self.adapter.request_game()
+                    if interruption == CloudPageState.HOME_NETWORK_ERROR:
+                        page_state = interruption
                     landing_requested = True
             elif page_state == CloudPageState.LOGIN_REQUIRED:
                 self._set_state(CloudSessionState.WAITING_MANUAL_LOGIN, page_state)
             elif page_state in {CloudPageState.ERROR, CloudPageState.CLOSED}:
                 self._fail(CloudPageError(f"cannot enroll from page state: {page_state}"))
+            if page_state == CloudPageState.HOME_NETWORK_ERROR:
+                self._retry_home_network(network_retried)
+                network_retried = True
+                landing_requested = False
             if self.clock() >= deadline:
                 self._fail(CloudStateTimeoutError("manual cloud login timed out"))
             self.sleeper(self.settings.poll_interval_seconds)
@@ -116,6 +123,7 @@ class CloudSession:
         deadline = self.clock() + self.settings.interaction_timeout_seconds
         acted_state: CloudPageState | None = None
         authentication_restored = False
+        network_retried = False
 
         while True:
             try:
@@ -138,11 +146,13 @@ class CloudSession:
                 if not self.profile.is_enrolled(self.settings.cloud_url):
                     self.profile.mark_enrolled(self.settings.cloud_url)
 
-            if page_state == CloudPageState.LANDING:
+            if page_state in {CloudPageState.HOME, CloudPageState.LANDING}:
                 self._set_state(CloudSessionState.REQUESTING_GAME, page_state)
                 if acted_state != page_state:
                     try:
-                        self.adapter.request_game()
+                        interruption = self.adapter.request_game()
+                        if interruption == CloudPageState.HOME_NETWORK_ERROR:
+                            page_state = interruption
                     except CloudPageError as exc:
                         self._fail_for_phase(
                             exc,
@@ -162,11 +172,6 @@ class CloudSession:
                     self.sleeper(self.settings.poll_interval_seconds)
                     continue
                 self._set_state(CloudSessionState.WAITING_MANUAL_LOGIN, page_state)
-            elif page_state == CloudPageState.HOME:
-                self._set_state(CloudSessionState.REQUESTING_GAME, page_state)
-                if acted_state != page_state:
-                    self.adapter.request_game()
-                    acted_state = page_state
             elif page_state == CloudPageState.QUEUE_SELECTION:
                 self._set_state(CloudSessionState.SELECTING_QUEUE, page_state)
                 if acted_state != page_state:
@@ -191,6 +196,13 @@ class CloudSession:
                     authentication_restored=authentication_restored,
                 )
 
+            if page_state == CloudPageState.HOME_NETWORK_ERROR:
+                self._retry_home_network(network_retried)
+                network_retried = True
+                acted_state = None
+                last_page_state = page_state
+                self.sleeper(self.settings.poll_interval_seconds)
+                continue
             if self.clock() >= deadline:
                 self._fail_for_phase(
                     CloudStateTimeoutError(
@@ -200,6 +212,14 @@ class CloudSession:
                     authentication_restored=authentication_restored,
                 )
             self.sleeper(self.settings.poll_interval_seconds)
+
+    def _retry_home_network(self, already_retried: bool) -> None:
+        if already_retried:
+            self._fail(CloudPageError("云游戏主页网络异常，重试后仍未恢复。"))
+        try:
+            self.adapter.retry_home_network()
+        except CloudPageError as exc:
+            self._fail(exc)
 
     def stop(self) -> None:
         if not self._opened:

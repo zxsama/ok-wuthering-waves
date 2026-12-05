@@ -133,11 +133,12 @@ def _shot_id(stem):
     return hashlib.sha256(os.fsencode(stem)).hexdigest()[:32]
 
 
-def _list_shots(folder):
-    if not _plain_entry(folder, directory=True):
-        return []
+def _list_shots(folder, daily_failure=None):
+    entries = list(folder.iterdir()) if _plain_entry(folder, directory=True) else []
+    if daily_failure is not None and _plain_entry(daily_failure.parent, directory=True):
+        entries.append(daily_failure)
     shots = {}
-    for entry in folder.iterdir():
+    for entry in entries:
         if entry.suffix.lower() != ".png" or not _plain_entry(entry):
             continue
         try:
@@ -212,6 +213,8 @@ def register_desktop_tools(app):
     screenshot = getattr(runtime.ok, "screenshot", None)
     folder = Path(getattr(screenshot, "screenshot_folder", None) or runtime.ok.config.get("screenshots_folder") or
                   Path.cwd() / "screenshots")
+    failure_path = runtime.ok.config.get("daily_failure_image")
+    daily_failure = Path(failure_path) if failure_path else None
     action_lock = threading.Lock()
     runtime.logs = lambda level="ALL", query="": _legacy_logs(log, level, query)
 
@@ -222,7 +225,7 @@ def register_desktop_tools(app):
     @app.get("/api/desktop/diagnosis")
     def diagnosis():
         shots = [{"id": shot["id"], "title": shot["title"], "modified": shot["modified"],
-                  "kinds": list(shot["files"])} for shot in _list_shots(folder)]
+                  "kinds": list(shot["files"])} for shot in _list_shots(folder, daily_failure)]
         active = app.state.cloud_controller.manual_game_status()
         return {"shots": shots, "in_game": active["state"] == "in_game",
                 "task_running": active["task_running"]}
@@ -230,7 +233,7 @@ def register_desktop_tools(app):
     @app.get("/api/desktop/diagnosis/images/{shot_id}/{kind}")
     def image(shot_id: str, kind: str):
         if kind in ("original", "boxed") and re.fullmatch("[a-f0-9]{32}", shot_id):
-            for shot in _list_shots(folder):
+            for shot in _list_shots(folder, daily_failure):
                 if shot["id"] != shot_id or kind not in shot["files"]:
                     continue
                 try:

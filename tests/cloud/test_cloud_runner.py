@@ -303,3 +303,32 @@ def test_first_run_can_complete_manual_login_and_continue(tmp_path):
     assert adapter.open_args["visible"] is True
     assert adapter.actions[0] == "request_game"
     assert adapter.actions[-1:] == ["close"]
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_home_network_retry_resumes_start(tmp_path, interrupted):
+    states = [CloudPageState.LANDING if interrupted else CloudPageState.HOME_NETWORK_ERROR,
+              CloudPageState.LANDING, CloudPageState.IN_GAME]
+    _, _, adapter, session = make_session(tmp_path, states)
+    if interrupted:
+        def request():
+            adapter.actions.append("request_game")
+            return CloudPageState.HOME_NETWORK_ERROR if len(adapter.actions) == 1 else None
+        adapter.request_game = request
+    session.start_game(allow_manual_login=False)
+    expected = ["request_game"] if interrupted else []
+    assert adapter.actions == expected + ["retry_home_network", "request_game"]
+    assert session.state == CloudSessionState.IN_GAME
+
+
+@pytest.mark.parametrize("enroll", [True, False])
+def test_recurring_home_network_dialog_fails_as_network_before_authentication(tmp_path, enroll):
+    _, profile, adapter, session = make_session(tmp_path, [CloudPageState.HOME_NETWORK_ERROR] * 2)
+    with pytest.raises(CloudPageError, match="主页网络异常"):
+        if enroll:
+            session.enroll()
+        else:
+            session.start_game(allow_manual_login=False)
+    assert adapter.actions == ["retry_home_network"]
+    assert session.state == CloudSessionState.FAILED
+    assert not profile.is_enrolled(DEFAULT_CLOUD_URL)

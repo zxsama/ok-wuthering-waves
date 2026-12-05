@@ -19,6 +19,7 @@ class CloudPageState(StrEnum):
 
     UNKNOWN = "unknown"
     LANDING = "landing"
+    HOME_NETWORK_ERROR = "home_network_error"
     LOGIN_REQUIRED = "login_required"
     HOME = "home"
     QUEUE_SELECTION = "queue_selection"

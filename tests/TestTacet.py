@@ -51,6 +51,7 @@ class TestTacet(TaskTestCase):
         fallback_text = object()
         calls = []
         task = SimpleNamespace(
+            tr=lambda message: message,
             log_info=lambda message: None,
             find_treasure_icon=object(),
             find_f_with_claim_text=claim_text,

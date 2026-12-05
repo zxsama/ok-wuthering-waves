@@ -46,7 +46,7 @@ WORKDIR /app
 
 COPY docker/requirements-cloud.txt /tmp/requirements-cloud.txt
 COPY docker/patch_ok_script_wheel.py /tmp/patch_ok_script_wheel.py
-ARG OK_SCRIPT_VERSION=3.0.7
+ARG OK_SCRIPT_VERSION=3.0.18
 RUN --mount=type=cache,id=ok-ww-pip-py312,target=/root/.cache/pip,sharing=locked \
     export PIP_DEFAULT_TIMEOUT=120 PIP_RETRIES=5 PIP_DISABLE_PIP_VERSION_CHECK=1 \
     && python -m pip download \

@@ -244,17 +244,14 @@ class CombatCheck(BaseWWTask):
             self.send_key_up(self.key_config.get('Wheel Key'))
             raise Exception('no levitator tool in the tab wheel!')
         old_cursor_pos = None
-        browser_interaction = self.is_browser()
-        if not browser_interaction:
-            # Native capture coordinates need conversion to the desktop cursor
-            # position.  Browser interaction already moved its page pointer,
-            # and importing win32api there would make the cloud runner
-            # unusable on Linux.
+        on_host = not self.is_browser() and type(self.executor.interaction).__name__ != 'ChildSessionInteraction'
+        if on_host:
+            # Browser and child sessions already position their own cursor.
             import win32api
 
             old_cursor_pos = win32api.GetCursorPos()
         self.move(levitator.x, levitator.y)
-        if not browser_interaction:
+        if on_host:
             abs_pos = self.executor.interaction.capture.get_abs_cords(levitator.x, levitator.y)
             win32api.SetCursorPos(abs_pos)
         self.sleep(0.1)

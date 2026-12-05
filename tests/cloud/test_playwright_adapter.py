@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
@@ -25,7 +26,30 @@ class FakeLocator:
     def is_visible(self, timeout=0):
         return self.visible
 
+    def count(self):
+        return int(self.visible)
+
+    def filter(self, *, has):
+        return FakeLocator(self.page, self.key, self.visible and has.visible)
+
+    def get_by_text(self, text, *, exact=False):
+        visible = self.visible and any(
+            text.search(label) if isinstance(text, re.Pattern) else label == text
+            for label in self.page.modal_texts
+        )
+        return FakeLocator(self.page, ("modal", text), visible)
+
+    def wait_for(self, *, state, timeout):
+        assert state == "hidden"
+        if self.page.modal_texts:
+            raise TimeoutError("modal stayed open")
+
     def click(self, timeout=0):
+        if self.key == ("modal", "重试"):
+            self.page.clicks.append(self.key)
+            if not self.page.modal_persists:
+                self.page.modal_texts.clear()
+            return
         if self.page.click_error is not None:
             raise self.page.click_error
         self.page.clicks.append(self.key)
@@ -45,6 +69,8 @@ class FakePage:
         self.call_threads = []
         self.closed = False
         self.click_error = None
+        self.modal_texts = set()
+        self.modal_persists = False
         self.mouse = FakeMouse(self)
 
     def is_closed(self):
@@ -54,7 +80,9 @@ class FakePage:
     def get_by_role(self, role, *, name, exact):
         return FakeLocator(self, ("role", role, name), name in self.actions)
 
-    def get_by_text(self, text, *, exact):
+    def get_by_text(self, text, *, exact=False):
+        if isinstance(text, re.Pattern):
+            return FakeLocator(self, ("text", text), any(text.search(s) for s in self.modal_texts | self.texts))
         visible = text in self.actions or text in self.texts
         if not exact:
             visible = visible or any(text in value for value in self.actions | self.texts)
@@ -547,3 +575,59 @@ def test_open_reports_all_unavailable_system_channels(tmp_path):
         adapter.open(url="https://example.invalid", profile_dir=Path(tmp_path), visible=False)
 
     assert playwright.stopped
+
+
+@pytest.mark.parametrize("when", ["observe", "click"])
+def test_home_network_dialog_retries_its_own_button(when, monkeypatch):
+    page = FakePage(actions={"开始游戏", "重试"})
+    adapter = attach_page(page, timeout=.1)
+    modal_css = adapter.selectors.home_network_dialog_css
+
+    def show_dialog():
+        page.css.add(modal_css)
+        page.modal_texts.update({"网络异常，请检查后重试!", "重试"})
+
+    if when == "observe":
+        show_dialog()
+        assert adapter.observe() == CloudPageState.HOME_NETWORK_ERROR
+    else:
+        assert adapter.observe() == CloudPageState.LANDING
+        original_click = FakeLocator.click
+
+        def intercept(locator, **kwargs):
+            if locator.key == ("role", "button", "开始游戏") and not page.clicks:
+                show_dialog()
+                raise RuntimeError("modal intercepted the click")
+            return original_click(locator, **kwargs)
+
+        monkeypatch.setattr(FakeLocator, "click", intercept)
+        assert adapter.request_game() == CloudPageState.HOME_NETWORK_ERROR
+
+    adapter.retry_home_network()
+    assert adapter.observe() == CloudPageState.LANDING
+    adapter.request_game()
+    assert page.clicks == [("modal", "重试"), ("role", "button", "开始游戏")]
+
+
+@pytest.mark.parametrize("modal_texts", [
+    {"充值失败，请稍后重试", "重试"}, {"网络异常，请检查后重试!", "确认支付"}, {"重试"}
+])
+def test_unrelated_modal_and_unscoped_retry_are_untouched(modal_texts):
+    page = FakePage(texts={"网络异常，请检查后重试!"}, actions={"重试"})
+    adapter = attach_page(page)
+    page.css.add(adapter.selectors.home_network_dialog_css)
+    page.modal_texts = modal_texts
+    assert adapter.observe() != CloudPageState.HOME_NETWORK_ERROR
+    adapter.retry_home_network()
+    assert not page.clicks
+
+
+def test_persistent_home_network_dialog_reports_network_failure():
+    page = FakePage()
+    adapter = attach_page(page)
+    page.css.add(adapter.selectors.home_network_dialog_css)
+    page.modal_texts.update({"网络异常，请检查后重试！", "重试"})
+    page.modal_persists = True
+    with pytest.raises(CloudPageError, match="主页网络异常"):
+        adapter.retry_home_network()
+    assert page.clicks == [("modal", "重试")]

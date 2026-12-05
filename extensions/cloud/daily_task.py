@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import MethodType
 from typing import Any
 
@@ -49,6 +51,29 @@ def claim_battle_pass(task: Any) -> None:
     task.ensure_main()
 
 
+def save_daily_failure_frame(task: Any) -> None:
+    from ok import og
+    from ok.device.capture_methods.base import CAPTURE_BUSY_WAIT
+
+    # The executor can discard its frame between recognition attempts.
+    frame = task.executor._frame
+    if frame is None:
+        frame = og.ok.device_manager.capture_method.get_frame(busy_wait=CAPTURE_BUSY_WAIT)
+    if frame is None:
+        raise RuntimeError("No frame available")
+    screenshot = og.ok.screenshot
+    image = screenshot.to_pil_image(frame)
+    target = Path(og.ok.config.get("daily_failure_image")
+                  or Path(screenshot.screenshot_folder) / "daily_failure.png")
+    folder = target.parent
+    folder.mkdir(exist_ok=True, parents=True)
+    # Publish only the fully encoded, privacy-processed image to the diagnosis view.
+    with TemporaryDirectory(dir=folder) as staging:
+        path = Path(staging) / target.name
+        image.save(path)
+        path.replace(target)
+
+
 def install_daily_task_support(executor: Any) -> None:
     """Bind after CloudOK creates its tasks, preserving class/config identity.
 
@@ -61,4 +86,6 @@ def install_daily_task_support(executor: Any) -> None:
 
     for task in executor.onetime_tasks:
         if type(task) is DailyTask:
+            task.allow_extended_login_wait = False
+            task.save_daily_failure_frame = MethodType(save_daily_failure_frame, task)
             task.claim_battle_pass = MethodType(claim_battle_pass, task)

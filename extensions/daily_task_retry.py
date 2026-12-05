@@ -1,5 +1,6 @@
 """Retry the daily task without changing its game-specific steps."""
 
+import logging
 from functools import wraps
 from typing import Any
 
@@ -53,6 +54,13 @@ def install_daily_task_retry(task: Any) -> None:
                 raise
             except Exception as exc:
                 if attempt == retries:
+                    save_failure = getattr(task, 'save_daily_failure_frame', None)
+                    if save_failure is not None:
+                        check_stopped(active_task)
+                        try:
+                            save_failure()
+                        except Exception:
+                            logging.getLogger(__name__).warning("Could not save the daily task failure frame")
                     raise
                 check_stopped(active_task)
                 task.log_warning(

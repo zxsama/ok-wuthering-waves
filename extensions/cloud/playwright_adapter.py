@@ -8,6 +8,7 @@ the authenticated browser session.
 
 from __future__ import annotations
 
+import re
 import time
 from concurrent.futures import Future, TimeoutError as FutureTimeoutError
 from collections.abc import Callable, Iterable, Sequence
@@ -57,6 +58,7 @@ class CloudPageSelectors:
         "云游戏启动失败",
         "云游戏连接失败",
     )
+    home_network_dialog_css: str = ".aki-modal.aki-modal-small:visible"
     media_surface_css: str = "video:visible, canvas:visible"
 
 
@@ -304,6 +306,8 @@ class PlaywrightCloudPageAdapter:
         if page is None or self._is_page_closed(page):
             return CloudPageState.CLOSED
 
+        if self._home_network_retry_button() is not None:
+            return CloudPageState.HOME_NETWORK_ERROR
         if self._any_visible_text(self.selectors.error_texts):
             return CloudPageState.ERROR
         if self._login_required_visible():
@@ -334,13 +338,46 @@ class PlaywrightCloudPageAdapter:
             return CloudPageState.LANDING
         return CloudPageState.UNKNOWN
 
-    def request_game(self) -> None:
-        self._call_owner(self._request_game_on_owner)
+    def _home_network_retry_button(self) -> Any | None:
+        page = self._require_page()
+        dialogs = page.locator(self.selectors.home_network_dialog_css)
+        if dialogs.count() != 1:
+            return None
+        message = re.compile(r"^网络异常[，,]\s*请检查后重试[！!]$")
+        dialog = dialogs.filter(has=page.get_by_text(message))
+        title = dialog.get_by_text(message)
+        if title.count() != 1 or not title.is_visible():
+            return None
+        button = dialog.get_by_text("重试", exact=True)
+        return button if button.count() == 1 and button.is_visible() else None
 
-    def _request_game_on_owner(self) -> None:
+    def retry_home_network(self) -> None:
+        self._call_owner(self._retry_home_network_on_owner)
+
+    def _retry_home_network_on_owner(self) -> None:
+        button = self._home_network_retry_button()
+        if button is None:
+            return
+        # Click only the retry label within this specific dialog. Allow the UI
+        # to dismiss it before the session decides whether the error recurred.
+        deadline = self._clock() + self.action_timeout_seconds
+        try:
+            button.click(timeout=self._milliseconds(self.action_timeout_seconds))
+            button.wait_for(state="hidden", timeout=self._milliseconds(max(.001, deadline - self._clock())))
+        except Exception as exc:
+            raise CloudPageError("云游戏主页网络异常，重试后仍未恢复。") from exc
+
+    def request_game(self) -> CloudPageState | None:
+        return self._call_owner(self._request_game_on_owner)
+
+    def _request_game_on_owner(self) -> CloudPageState | None:
+        if self._home_network_retry_button() is not None:
+            return CloudPageState.HOME_NETWORK_ERROR
         self._dismiss_known_overlays()
         try:
-            self._click_action("request game", self.selectors.request_game_actions)
+            return self._click_action(
+                "request game", self.selectors.request_game_actions, check_home_network=True
+            )
         except CloudPageError:
             # The cross-origin login frame can appear between observation and
             # the click and legitimately intercept it.  That is the expected
@@ -595,7 +632,8 @@ class PlaywrightCloudPageAdapter:
         labels: Iterable[str],
         *,
         exact: bool = True,
-    ) -> None:
+        check_home_network: bool = False,
+    ) -> CloudPageState | None:
         label_tuple = tuple(labels)
         deadline = self._clock() + self.action_timeout_seconds
         last_error: Exception | None = None
@@ -608,12 +646,16 @@ class PlaywrightCloudPageAdapter:
                     return
                 except Exception as exc:
                     last_error = exc
+                    if check_home_network and self._home_network_retry_button() is not None:
+                        return CloudPageState.HOME_NETWORK_ERROR
                     if self._any_visible_text(self.selectors.dismiss_overlay_texts):
                         try:
                             self._require_page().mouse.click(8, 8)
                             self._require_page().wait_for_timeout(300)
                         except Exception:
                             pass
+            elif check_home_network and self._home_network_retry_button() is not None:
+                return CloudPageState.HOME_NETWORK_ERROR
             self._require_page().wait_for_timeout(100)
         expected = ", ".join(label_tuple)
         if last_error is not None:

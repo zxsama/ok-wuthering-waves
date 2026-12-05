@@ -3,7 +3,7 @@
 import re
 
 
-GUIDE_TITLE = re.compile(r"积分模式|奖章模式|[\u4e00-\u9fff0-9０-９]{1,10}方块$")
+GUIDE_TITLE = re.compile(r"模式|方块")
 
 
 def configure_stage_mechanics(task, title, difficulty):
@@ -21,11 +21,14 @@ def dismiss_rahai_guide(task):
         task._rahai_blast_stage = True
     if any("故障方块" in title.name for title in titles):
         task._rahai_fault_stage = True
-    confirm = task.ocr(.41, .88, .59, .95, match="确认")
+    confirm = task.ocr(.41, .88, .59, .95, match=re.compile(r"确?认$"))
     if confirm:
         task.click(confirm[0], after_sleep=.5)
     elif task.ocr(.38, .90, .62, .96, match=re.compile(r"切换至最后一页")):
         task.click(.75, .805, after_sleep=.5)
+    else:
+        # Guided click prompts also contain 方块. Let the caller handle them.
+        return any(title.name.endswith(("模式", "方块")) for title in titles)
     return True
 
 

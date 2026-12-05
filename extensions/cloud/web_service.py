@@ -682,6 +682,7 @@ def build_cloud_web_config(source: dict[str, Any], settings: CloudSettings) -> d
     config["locale"] = os.environ.get(WEB_DEFAULT_LANGUAGE_ENV, "zh_CN").strip() or "zh_CN"
     config["web_runtime"] = True
     config["config_folder"] = str(settings.data_dir / "configs")
+    config["daily_failure_image"] = str(settings.data_dir / "screenshots" / "daily_failure.png")
     web_tabs = list(config.get("web_tabs", []))
     if CHARACTER_CODE_WEB_TAB not in web_tabs:
         web_tabs.append(CHARACTER_CODE_WEB_TAB)

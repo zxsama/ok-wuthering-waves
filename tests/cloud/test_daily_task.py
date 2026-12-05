@@ -3,7 +3,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from extensions.cloud.daily_task import claim_battle_pass, install_daily_task_support
+from extensions.cloud.daily_task import claim_battle_pass, install_daily_task_support, save_daily_failure_frame
 from extensions.cloud.ok_bridge import create_cloud_ok_class
 from src.task.DailyTask import DailyTask
 
@@ -27,6 +27,7 @@ def test_headless_daily_status_catalog(locale, expected):
 ])
 def test_daily_reward_readiness_uses_current_points(points_text, expected_points, reward_ready):
     task = Mock()
+    task._read_daily_points = DailyTask._read_daily_points.__get__(task)
     task.get_total_daily_points.side_effect = lambda: DailyTask.get_total_daily_points(task)
     task.ocr.side_effect = [
         [SimpleNamespace(name="60/180")],
@@ -114,3 +115,63 @@ def test_cloud_runtime_installs_support_after_tasks_are_created(monkeypatch):
 
     assert runtime.task_executor is executor
     assert cloud_task.claim_battle_pass.__func__ is claim_battle_pass
+
+
+@pytest.mark.parametrize(("cloud", "timeout"), [(True, 180), (False, 600)])
+def test_initial_login_wait_respects_cloud_caller_timeout(cloud, timeout, monkeypatch):
+    from ok import og
+
+    monkeypatch.setattr(og, "my_app", SimpleNamespace(logged_in=False))
+    task = DailyTask.__new__(DailyTask)
+    if cloud:
+        install_daily_task_support(SimpleNamespace(onetime_tasks=[task]))
+    task.info_set = Mock()
+    task.wait_until = Mock(return_value=True)
+    task.sleep = Mock()
+
+    task.ensure_main(time_out=180)
+
+    assert task.wait_until.call_args.kwargs["time_out"] == timeout
+
+
+def test_failure_image_replaces_last_shot_and_uses_configured_privacy_filter(tmp_path, monkeypatch):
+    import numpy as np
+    from PIL import Image
+    from ok import Box, og
+    from ok.core.screenshot import Screenshot
+    from extensions.cloud.management_web.desktop_tools import _list_shots
+
+    screenshot = Screenshot.__new__(Screenshot)
+    manual_folder = tmp_path / "manual"
+    failure_path = tmp_path / "persistent" / "daily_failure.png"
+    screenshot.screenshot_folder = str(manual_folder)
+    capture = Mock()
+    manager = SimpleNamespace(capture_method=capture)
+    config = {"daily_failure_image": str(failure_path)}
+    monkeypatch.setattr(og, "ok", SimpleNamespace(config=config, screenshot=screenshot, device_manager=manager))
+    monkeypatch.setattr(og, "config", {"blur_area": lambda w, h: Box(10, 10, 10, 10)})
+    monkeypatch.setattr(og, "global_config", None)
+    task = SimpleNamespace(executor=SimpleNamespace(_frame=None))
+
+    for value in (25, 110):
+        frame = np.full((32, 32, 3), value, dtype=np.uint8)
+        frame[10:20, 10:20] = 255
+        capture.get_frame.return_value = frame
+        if value == 110:
+            task.executor._frame = frame
+        save_daily_failure_frame(task)
+        shots = _list_shots(manual_folder, failure_path)
+        assert len(shots) == 1
+        assert list(failure_path.parent.iterdir()) == [failure_path]
+        with Image.open(shots[0]["files"]["original"]) as shot:
+            assert shot.getpixel((0, 0)) == (value,) * 3
+            assert max(shot.getpixel((15, 15))) < 200
+        assert tuple(frame[15, 15]) == (255, 255, 255)
+
+    capture.get_frame.assert_called_once()
+    prior = failure_path.read_bytes()
+    monkeypatch.setattr(Image.Image, "save", Mock(side_effect=OSError("storage unavailable")))
+    with pytest.raises(OSError):
+        save_daily_failure_frame(task)
+    assert failure_path.read_bytes() == prior
+    assert list(failure_path.parent.iterdir()) == [failure_path]

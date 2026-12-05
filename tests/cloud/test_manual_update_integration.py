@@ -127,7 +127,7 @@ def _start_updater(
 
 
 def test_web_manual_update_request_is_consumed_by_auto_updater(
-    updater_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    updater_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isolated_ok_globals
 ) -> None:
     repository = updater_dir / "repository"
     control = updater_dir / "control"

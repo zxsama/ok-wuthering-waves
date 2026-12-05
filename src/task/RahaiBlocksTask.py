@@ -288,7 +288,6 @@ class RahaiBlocksTask(BaseTask):
                         return True
             self.log_warning(f"Placement preview did not match: slot={move.slot}, turns={move.turns}, "
                              f"row={move.row}, col={move.col}")
-            self.screenshot("rahai_preview_mismatch")
             return False
         except BoardHidden:
             return_to_tray = False
@@ -304,6 +303,9 @@ class RahaiBlocksTask(BaseTask):
     def _play_board(self, interaction):
         misses = 0
         rejected = set()
+        mismatches = 0
+        stagnant = 0  # moves without a board change
+        observed_layout = None
         for _ in range(160):
             self.next_frame()
             board = self._playable_board()
@@ -315,7 +317,14 @@ class RahaiBlocksTask(BaseTask):
                 if not board:
                     if self._reward():
                         return
+                    self.screenshot("rahai_board_lost")
                     raise ChallengeFailed("棋盘消失，未确认通关。")
+                misses = 0
+                rejected.clear()
+            if observed_layout is not None:
+                if (board.mask, board.fixed) != observed_layout:
+                    raise ChallengeFailed("落块后棋盘与预期状态不符。")
+                observed_layout = None
             if not interaction.clickable():
                 raise RuntimeError("Game lost foreground focus; no further moves were sent.")
             move = choose_move(board, excluded=rejected)
@@ -344,23 +353,49 @@ class RahaiBlocksTask(BaseTask):
                           f"cell=({move.row + 1},{move.col + 1}), lines={lines}")
             self.sleep(.95 if lines else .38)
             previous_blast = None
+            matched = False
             for _ in range(4):
                 self.next_frame()
                 actual = self._read_board()
                 if actual and actual.mask == expected and actual.fixed == board.fixed and not (faults & ~expected):
+                    matched = True
                     break
-                if lines and (faults or getattr(self, "_rahai_blast_stage", False)):
+                if lines and (faults or getattr(self, "_rahai_blast_stage", False) is True):
                     blast = blast_observation(board, move, expected, actual, fault_mask=faults)
                     if blast is not None and blast == previous_blast:
                         self.log_info(f"Rahai Blocks: extra cleared={(expected & ~actual.mask).bit_count()}, "
                                       f"fault tiles retained={(actual.mask & ~expected).bit_count()}")
+                        matched = True
                         break
                     previous_blast = blast
                 self.sleep(.23)
+
+            if not matched and lines and self.wait_until(self._reward, time_out=3):
+                return
+
+            if not matched:
+                # Blast and fault stages need a stable, explained result before another drop.
+                # For ordinary stages the prediction is advisory (gray tiles can clear).
+                if getattr(self, "_rahai_blast_stage", False) is True or faults:
+                    raise ChallengeFailed("落块后棋盘与预期状态不符。")
+                if actual is None:
+                    # Re-check for a delayed guide or reward before sending more input.
+                    continue
+                # Confirm the observation on the next playable frame before sending a move.
+                observed_layout = actual.mask, actual.fixed
+                mismatches += 1
+                self.log_warning(
+                    f"Rahai Blocks: prediction missed ({mismatches}x), "
+                    f"expected={expected:#018x}, actual={actual.mask:#018x}")
+
+            # Only a truly unchanged board means the placement failed.
+            if actual.mask == board.mask and actual.fixed == board.fixed and (
+                tuple((p.slot, p.cells) for p in actual.pieces) == tuple((p.slot, p.cells) for p in board.pieces)
+            ):
+                stagnant += 1
+                if stagnant >= 4:
+                    raise ChallengeFailed("Board unchanged after 4 consecutive moves; "
+                                          "placement appears to have no effect.")
             else:
-                if lines and self.wait_until(self._reward, time_out=3):
-                    return
-                self.log_warning(f"Rahai Blocks: expected={expected:#018x}, "
-                                 f"actual={hex(actual.mask) if actual else 'unrecognized'}")
-                raise ChallengeFailed("落块后棋盘与预期状态不符。")
+                stagnant = 0
         raise ChallengeFailed("达到落块次数上限，未确认通关。")

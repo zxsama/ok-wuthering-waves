@@ -16,8 +16,11 @@ class CloudPageAdapter(Protocol):
     def observe(self) -> CloudPageState:
         """Return a stable semantic state, not a raw selector result."""
 
-    def request_game(self) -> None:
-        """Request entry from the authenticated cloud-game home page."""
+    def request_game(self) -> CloudPageState | None:
+        """Request entry, returning HOME_NETWORK_ERROR if the retry dialog interrupts the click."""
+
+    def retry_home_network(self) -> None:
+        """Retry the recognized home-page network error and wait for its dismissal."""
 
     def select_queue(self, queue: QueueKind) -> None:
         """Select a queue when the page requests a choice."""

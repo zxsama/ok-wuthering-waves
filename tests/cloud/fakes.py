@@ -37,6 +37,9 @@ class FakePageAdapter:
     def request_game(self) -> None:
         self.actions.append("request_game")
 
+    def retry_home_network(self) -> None:
+        self.actions.append("retry_home_network")
+
     def select_queue(self, queue: QueueKind) -> None:
         self.actions.append(("select_queue", queue))
 

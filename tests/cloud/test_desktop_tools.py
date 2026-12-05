@@ -16,7 +16,8 @@ def service(tmp_path, monkeypatch):
     folder = tmp_path / "screenshots"
     folder.mkdir()
     (tmp_path / "logs").mkdir()
-    runtime = SimpleNamespace(ok=SimpleNamespace(config={}, screenshot=SimpleNamespace(screenshot_folder=folder)))
+    config = {"daily_failure_image": str(tmp_path / "persistent" / "daily_failure.png")}
+    runtime = SimpleNamespace(ok=SimpleNamespace(config=config, screenshot=SimpleNamespace(screenshot_folder=folder)))
     state = {"state": "new", "task_running": False}
     app = FastAPI()
     app.state.runtime = runtime
@@ -121,6 +122,19 @@ def test_screenshot_pairs_and_allowed_variants(service, tmp_path):
     assert client.get("/api/desktop/diagnosis/images/legacy/original").status_code == 404
     (folder / (prefix + "_boxed.png")).write_bytes(b"not an image")
     assert client.get(image_url + "/boxed").status_code == 404
+
+
+def test_diagnosis_serves_only_the_named_persistent_failure_image(service, tmp_path):
+    client, _, _, _ = service
+    folder = tmp_path / "persistent"
+    folder.mkdir()
+    content = desktop_tools.PNG_HEADER + b"daily failure"
+    (folder / "daily_failure.png").write_bytes(content)
+    (folder / "other.png").write_bytes(content)
+
+    shot, = client.get("/api/desktop/diagnosis").json()["shots"]
+    assert shot["title"] == "daily_failure"
+    assert client.get(f"/api/desktop/diagnosis/images/{shot['id']}/original").content == content
 
 
 def test_artifact_links_are_ignored(service, tmp_path):

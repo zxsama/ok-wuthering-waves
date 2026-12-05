@@ -50,7 +50,8 @@ class TestRahaiBlast(unittest.TestCase):
 
     def test_last_piece_requires_a_refilled_tray(self):
         before = Board(self.before.mask, (self.piece,), self.before.fixed)
-        for pieces, accepted in (((), False), ((self.piece,), False), ((self.piece, self.other), True)):
+        four = tuple(Piece(slot, self.piece.cells, (100, 100)) for slot in range(4))
+        for pieces, accepted in (((), False), ((self.piece,), False), ((self.piece, self.other), True), (four, True)):
             with self.subTest(pieces=pieces):
                 actual = Board(self.actual.mask, pieces, self.actual.fixed)
                 observation = blast_observation(before, self.move, self.expected, actual)
@@ -84,7 +85,33 @@ class TestRahaiBlast(unittest.TestCase):
         self.assertEqual([call.args[0] for call in solver.call_args_list], [self.before, self.actual])
         self.assertEqual(task._read_board.call_count, 4)
 
-    def test_other_stages_and_transient_blast_frames_still_fail(self):
+    def test_ordinary_stage_replans_after_fixed_tiles_clear(self):
+        fixed = self.actual.fixed & ~tile(3, 3)
+        observed = Board(self.expected & ~tile(3, 3), (self.other,), fixed)
+        second = choose_move(observed)
+        expected, _ = clear_lines(observed.mask | second.mask, fixed)
+        task = Mock(_rahai_blast_stage=False)
+        task._playable_board.side_effect = (self.before, observed, None)
+        task._read_board.side_effect = [observed] * 4 + [Board(expected, (), fixed)]
+        task._place.return_value = True
+        task.wait_until.return_value = False
+        task._reward.return_value = True
+        with patch("src.task.RahaiBlocksTask.choose_move", side_effect=(self.move, second)) as solver:
+            RahaiBlocksTask._play_board(task, Mock())
+        self.assertEqual([call.args[0] for call in solver.call_args_list], [self.before, observed])
+
+    def test_ordinary_stage_stops_after_four_ineffective_placements(self):
+        task = Mock(_rahai_blast_stage=False)
+        task._playable_board.return_value = self.before
+        task._read_board.return_value = self.before
+        task._place.return_value = True
+        task.wait_until.return_value = False
+        with patch("src.task.RahaiBlocksTask.choose_move", return_value=self.move):
+            with self.assertRaisesRegex(ChallengeFailed, "unchanged after 4"):
+                RahaiBlocksTask._play_board(task, Mock())
+        self.assertEqual(task._place.call_count, 4)
+
+    def test_unconfirmed_ordinary_result_and_transient_blast_frames_still_fail(self):
         for enabled, frames in ((False, [self.actual] * 4), (True, [self.actual, None] * 2)):
             with self.subTest(enabled=enabled):
                 task = Mock(_rahai_blast_stage=enabled)

@@ -28,7 +28,7 @@ def blast_observation(board, move, expected, actual, fault_mask=0):
         return None
 
     # The tray must show that the piece was consumed. After the last one,
-    # the game supplies a new batch of two or three pieces.
+    # the game supplies a new batch of two to four pieces.
     remaining = tuple((p.slot, p.cells) for p in board.pieces if p.slot != move.slot)
     visible = tuple((p.slot, p.cells) for p in actual.pieces)
     if len(remaining) == len(board.pieces):
@@ -36,7 +36,7 @@ def blast_observation(board, move, expected, actual, fault_mask=0):
     if remaining:
         if visible != remaining:
             return None
-    elif len(visible) not in (2, 3) or len({slot for slot, _ in visible}) != len(visible):
+    elif len(visible) not in (2, 3, 4) or len({slot for slot, _ in visible}) != len(visible):
         return None
 
     # A protected tile cannot trigger a blast. Every unprotected neighbor

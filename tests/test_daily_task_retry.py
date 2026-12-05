@@ -50,6 +50,19 @@ def test_exhaustion_preserves_last_exception_and_exact_retry_count(retries, call
     assert all(call.args == (RETRY_DELAY_SECONDS,) for call in task.sleep.call_args_list)
 
 
+def test_final_failure_frame_runs_once_and_capture_error_preserves_task_error():
+    task, original = make_task(2)
+    task.save_daily_failure_frame = Mock(side_effect=OSError("capture unavailable"))
+    failure = RuntimeError("world unavailable")
+    original.side_effect = [RuntimeError(), RuntimeError(), failure]
+
+    with pytest.raises(RuntimeError) as caught:
+        task.run()
+
+    assert caught.value is failure
+    task.save_daily_failure_frame.assert_called_once_with()
+
+
 @pytest.mark.parametrize("result", [None, False, "done"])
 def test_success_preserves_return_value_and_arguments(result):
     task, original = make_task()
@@ -68,6 +81,7 @@ def test_success_preserves_return_value_and_arguments(result):
 ])
 def test_stop_and_exit_exceptions_are_never_retried(exception_type):
     task, original = make_task()
+    task.save_daily_failure_frame = Mock()
     failure = exception_type()
     original.side_effect = failure
 
@@ -77,6 +91,7 @@ def test_stop_and_exit_exceptions_are_never_retried(exception_type):
     assert caught.value is failure
     original.assert_called_once()
     task.sleep.assert_not_called()
+    task.save_daily_failure_frame.assert_not_called()
 
 
 @pytest.mark.parametrize("stage", ["failure", "wait"])

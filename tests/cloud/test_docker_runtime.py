@@ -30,6 +30,8 @@ def test_linux_runtime_dependencies_are_pinned_and_headless():
     assert all("==" in line for line in package_lines)
     assert "opencv-python-headless==5.0.0.93" in package_lines
     assert "onnxocr-ppocrv6[openvino]==0.0.1" in package_lines
+    assert "OpenCC==1.2.0" in package_lines
+    assert "pyappify==1.0.21" in package_lines
     assert "openvino==2026.4.1" in package_lines
     assert not any("pyside" in line.lower() for line in package_lines)
     assert not any(line.startswith("opencv-python==") for line in package_lines)
@@ -495,7 +497,7 @@ def test_compatibility_wheel_removes_only_declared_cloud_unused_dependencies(
         [
             b"Metadata-Version: 2.4\n",
             b"Name: ok-script\n",
-            b"Version: 3.0.7\n",
+            b"Version: 3.0.18\n",
             b"Requires-Dist: requests>=2.32.3\n",
             b"Requires-Dist: pywin32!=312,>=306\n",
             b"Requires-Dist: pydirectinput==1.0.4\n",
