@@ -18,9 +18,9 @@ from pathlib import Path
 from types import MethodType
 from typing import Any
 
-from .cloud_schedules import ScheduledTaskRequest
+from .cloud_schedules import DEFAULT_DAILY_TASK_ID, ScheduledTaskRequest
 from .config import CloudSettings
-from .models import AuthenticationRequiredError, CloudConfigurationError, CloudSessionState
+from .models import AuthenticationRequiredError, CloudConfigurationError, CloudNetworkError, CloudSessionState
 from .notifier import SmtpFailureNotifier, SmtpSettings
 from .ok_bridge import CloudDeviceManager, create_cloud_ok_class
 from .profile import ProfileStore
@@ -351,7 +351,7 @@ class CloudWebController:
                 # Background triggers must not capture login/queue pages. The
                 # upstream task starter resumes the executor once in game.
                 self.runtime.pause()
-                self.session.start_game(allow_manual_login=allow_manual_login)
+                self._start_task_game(task, allow_manual_login)
                 return self._original_start_task(task_identifier)
             except BaseException as exc:
                 if isinstance(exc, AuthenticationRequiredError):
@@ -364,6 +364,21 @@ class CloudWebController:
                     if self._update_control is not None:
                         self._update_control.set_runtime_busy(False)
                 raise
+
+    def _start_task_game(self, task: Any, allow_manual_login: bool) -> None:
+        task_type = type(task)
+        task_id = f"{task_type.__module__}.{task_type.__name__}"
+        attempts = 2 if task_id == DEFAULT_DAILY_TASK_ID else 1
+        for attempt in range(1, attempts + 1):
+            try:
+                self.session.start_game(allow_manual_login=allow_manual_login)
+                return
+            except Exception as exc:
+                logger.warning("Cloud game start failed before task dispatch: %s, attempt %d/%d, %s",
+                               task_id, attempt, attempts, type(exc).__name__)
+                if attempt == attempts or not isinstance(exc, CloudNetworkError):
+                    raise
+                self.session.stop()
 
     def enqueue_scheduled(self, request: ScheduledTaskRequest) -> object:
         with self._lock:

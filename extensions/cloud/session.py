@@ -9,6 +9,7 @@ from .adapters import CloudPageAdapter, SessionObserver
 from .config import CloudSettings
 from .models import (
     AuthenticationRequiredError,
+    CloudNetworkError,
     CloudPageError,
     CloudPageState,
     CloudSessionState,
@@ -215,7 +216,7 @@ class CloudSession:
 
     def _retry_home_network(self, already_retried: bool) -> None:
         if already_retried:
-            self._fail(CloudPageError("云游戏主页网络异常，重试后仍未恢复。"))
+            self._fail(CloudNetworkError("云游戏主页网络异常，重试后仍未恢复。"))
         try:
             self.adapter.retry_home_network()
         except CloudPageError as exc:

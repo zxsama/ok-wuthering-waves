@@ -9,7 +9,7 @@ from threading import Event, Thread, get_ident
 
 import pytest
 
-from extensions.cloud.models import CloudPageError, CloudPageState, QueueKind
+from extensions.cloud.models import CloudNetworkError, CloudPageError, CloudPageState, QueueKind
 from extensions.cloud.playwright_adapter import PlaywrightCloudPageAdapter, _OwnerCall
 
 
@@ -185,6 +185,27 @@ def attach_page(page, *, timeout=0.001):
     adapter = PlaywrightCloudPageAdapter(action_timeout_seconds=timeout)
     adapter._page = page
     return adapter
+
+
+@pytest.mark.parametrize(("code", "retryable"), [
+    ("ERR_CONNECTION_RESET", True),
+    ("ERR_NETWORK_CHANGED", True),
+    ("ERR_CONNECTION_TIMED_OUT", True),
+    ("ERR_ABORTED", False),
+    ("ERR_INSUFFICIENT_RESOURCES", False),
+    ("ERR_CERT_AUTHORITY_INVALID", False),
+])
+def test_navigation_classifies_only_known_transient_network_errors(tmp_path, monkeypatch, code, retryable):
+    page = FakePage()
+
+    def fail_navigation(*args, **kwargs):
+        raise RuntimeError(f"Page.goto: net::{code} at https://cloud.invalid/")
+
+    monkeypatch.setattr(page, "goto", fail_navigation)
+    adapter, _, _ = make_open_adapter(page)
+    with pytest.raises(CloudPageError) as failure:
+        adapter.open(url="https://cloud.invalid/", profile_dir=tmp_path, visible=False)
+    assert isinstance(failure.value, CloudNetworkError) is retryable
 
 
 def test_closed_browser_is_detected_on_owner_and_can_be_reopened(tmp_path):
@@ -628,6 +649,6 @@ def test_persistent_home_network_dialog_reports_network_failure():
     page.css.add(adapter.selectors.home_network_dialog_css)
     page.modal_texts.update({"网络异常，请检查后重试！", "重试"})
     page.modal_persists = True
-    with pytest.raises(CloudPageError, match="主页网络异常"):
+    with pytest.raises(CloudNetworkError, match="主页网络异常"):
         adapter.retry_home_network()
     assert page.clicks == [("modal", "重试")]

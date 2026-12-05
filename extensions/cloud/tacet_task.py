@@ -7,7 +7,7 @@ from typing import Any
 
 
 _APPROACH_ATTEMPTS = 10
-_PROMPT_TIMEOUT_SECONDS = 5
+_APPROACH_WINDOW_SECONDS = 12
 
 
 def walk_to_treasure(
@@ -16,20 +16,34 @@ def walk_to_treasure(
     from ok.task.exceptions import WaitFailedException
     from src.task.BaseWWTask import BaseWWTask
 
-    for attempt in range(1, _APPROACH_ATTEMPTS + 1):
-        # Reuse upstream navigation and its movement-key release. Do not run
-        # its final forward walk: delayed key-up can already have overshot F.
-        BaseWWTask.walk_to_treasure(
+    if not send_f:
+        return BaseWWTask.walk_to_treasure(
             task, send_f=False, raise_if_not_found=raise_if_not_found
         )
-        if not send_f:
-            return
+
+    def approach():
+        prompt = task.find_f_with_text()
+        if prompt:
+            # Stop before reading text. farm_tacet presses F and verifies the
+            # Waveplate dialog. Preserve its unlabelled-F fallback on retry.
+            if task.find_f_with_claim_text() or attempt > 1:
+                return prompt
+            return None
+        marker = task.find_treasure_icon()
+        if marker:
+            x, y = marker.center()
+            if abs(x - task.width_of_screen(0.5)) > task.width_of_screen(0.07):
+                direction = 'a' if x < task.width_of_screen(0.5) else 'd'
+            else:
+                direction = 's' if y > task.height_of_screen(0.55) else 'w'
+            # A streamed frame can arrive after the character has passed the
+            # chest. Release each key before checking either axis or doing OCR.
+            task.send_key(direction, down_time=0.25, after_sleep=0.12)
+
+    for attempt in range(1, _APPROACH_ATTEMPTS + 1):
         if task.wait_until(
-            task.find_f_with_text,
-            time_out=_PROMPT_TIMEOUT_SECONDS,
-            raise_if_not_found=False,
+            approach, time_out=_APPROACH_WINDOW_SECONDS, settle_time=0,
         ):
-            # Leave the confirmed frame ready for farm_tacet's pick_f().
             return
         if attempt < _APPROACH_ATTEMPTS:
             task.log_info(

@@ -5,6 +5,7 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from fastapi import FastAPI
@@ -12,7 +13,7 @@ from starlette.routing import Match
 
 from extensions.cloud.config import CloudSettings
 from extensions.cloud.cloud_schedules import ScheduledTaskRequest
-from extensions.cloud.models import AuthenticationRequiredError, CloudConfigurationError
+from extensions.cloud.models import AuthenticationRequiredError, CloudConfigurationError, CloudNetworkError, CloudPageError
 from extensions.cloud.web_service import (
     CHARACTER_CODE_WEB_TAB,
     CloudWebController,
@@ -670,6 +671,66 @@ def test_scheduled_start_never_waits_for_manual_login():
 
     assert session.starts == [False]
     assert starts == ["src.task.DailyTask.DailyTask"]
+
+
+@pytest.mark.parametrize("scheduled", [False, True])
+def test_daily_reopens_network_failure_before_single_dispatch(scheduled, caplog):
+    from src.task.DailyTask import DailyTask
+
+    runtime, _, starts, *_ = make_runtime(DailyTask.__new__(DailyTask))
+    session = FakeSession()
+    session.start_game = Mock(side_effect=[CloudNetworkError("private detail"), None])
+    controller = CloudWebController(runtime, session, FakeProfile(True))
+    if scheduled:
+        controller.enqueue_scheduled(SimpleNamespace(task_id="src.task.DailyTask.DailyTask"))
+    else:
+        controller.start_task("📅 Daily Task")
+    assert len(starts) == 1
+    assert session.start_game.call_count == 2 and session.stops == 1
+    assert "CloudNetworkError" in caplog.text and "private detail" not in caplog.text
+
+
+@pytest.mark.parametrize(("error", "expected_attempts"), [
+    (CloudNetworkError("offline"), 2),
+    (AuthenticationRequiredError("login required"), 1),
+    (CloudConfigurationError("invalid configuration"), 1),
+    (CloudPageError("not enough play time"), 1),
+    (CloudPageError("page closed"), 1),
+    (RuntimeError("unknown"), 1),
+])
+def test_failed_daily_start_releases_session_without_dispatch(error, expected_attempts):
+    from src.task.DailyTask import DailyTask
+
+    runtime, _, starts, *_ = make_runtime(DailyTask.__new__(DailyTask))
+    session = FakeSession(error)
+    controller = CloudWebController(runtime, session, FakeProfile(True))
+    with pytest.raises(type(error)) as failure:
+        controller.start_task("📅 Daily Task")
+    assert failure.value is error
+    assert session.stops == len(session.starts) == expected_attempts
+    assert not starts
+
+
+def test_network_error_from_executor_does_not_replay_daily_task():
+    from src.task.DailyTask import DailyTask
+
+    runtime, *_ = make_runtime(DailyTask.__new__(DailyTask))
+    runtime.start_task = Mock(side_effect=CloudNetworkError("already dispatched"))
+    session = FakeSession()
+    controller = CloudWebController(runtime, session, FakeProfile(True))
+    with pytest.raises(CloudNetworkError):
+        controller.start_task("📅 Daily Task")
+    runtime.start_task.assert_called_once()
+    assert len(session.starts) == session.stops == 1
+
+
+def test_other_tasks_keep_single_launch_attempt_for_network_failure():
+    runtime, _, starts, *_ = make_runtime(object())
+    session = FakeSession(CloudNetworkError("offline"))
+    controller = CloudWebController(runtime, session, FakeProfile(True))
+    with pytest.raises(CloudNetworkError):
+        controller.start_task("Other task")
+    assert not starts and len(session.starts) == session.stops == 1
 
 
 def test_second_task_is_rejected_until_first_finishes():

@@ -64,3 +64,7 @@ class CloudStateTimeoutError(CloudRunnerError):
 
 class CloudPageError(CloudRunnerError):
     pass
+
+
+class CloudNetworkError(CloudPageError):
+    """A recognized network failure while opening the cloud game."""

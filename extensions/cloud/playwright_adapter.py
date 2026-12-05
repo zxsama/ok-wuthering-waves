@@ -19,7 +19,7 @@ from queue import Empty, Queue
 from threading import Lock, Thread, current_thread
 from typing import Any
 
-from .models import CloudPageError, CloudPageState, QueueKind
+from .models import CloudNetworkError, CloudPageError, CloudPageState, QueueKind
 
 
 @dataclass(frozen=True, slots=True)
@@ -281,6 +281,12 @@ class PlaywrightCloudPageAdapter:
             )
         except Exception as exc:
             self._close_resources()
+            network_error = re.match(
+                r"(?:Page\.goto: )?net::(ERR_CONNECTION_RESET|ERR_CONNECTION_TIMED_OUT|ERR_NETWORK_CHANGED)\b",
+                str(exc),
+            )
+            if network_error:
+                raise CloudNetworkError(f"Cloud page navigation failed: {network_error[1]}") from None
             raise CloudPageError(f"cannot open cloud-game page: {exc}") from exc
 
     def observe(self) -> CloudPageState:
@@ -365,6 +371,8 @@ class PlaywrightCloudPageAdapter:
             button.click(timeout=self._milliseconds(self.action_timeout_seconds))
             button.wait_for(state="hidden", timeout=self._milliseconds(max(.001, deadline - self._clock())))
         except Exception as exc:
+            if not self._require_page().is_closed() and self._home_network_retry_button() is not None:
+                raise CloudNetworkError("云游戏主页网络异常，重试后仍未恢复。") from None
             raise CloudPageError("云游戏主页网络异常，重试后仍未恢复。") from exc
 
     def request_game(self) -> CloudPageState | None:
