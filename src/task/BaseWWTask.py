@@ -795,7 +795,8 @@ class BaseWWTask(BaseTask):
             if self.in_team_and_world():
                 self.logged_in = True
                 return True
-            self.handle_monthly_card()
+            if self.handle_monthly_card():
+                return True
             if login_close := self.find_one('login_close', horizontal_variance=0.15, vertical_variance=0.1):
                 self.click(login_close, after_sleep=1)
                 self.log_info(self.tr('Close the notice!'))
@@ -1022,10 +1023,9 @@ class BaseWWTask(BaseTask):
             # self.screenshot('monthly_card2')
             self.click_relative(0.50, 0.89)
             self.sleep(2)
-            self.wait_until(self.in_team_and_world, time_out=10,
-                            post_action=lambda: self.click_relative(0.50, 0.89, after_sleep=1))
-            # self.screenshot('monthly_card3')
-            self.set_check_monthly_card(next_day=True)
+            if self.wait_until(self.in_team_and_world, time_out=10,
+                               post_action=lambda: self.click_relative(0.50, 0.89, after_sleep=1)):
+                self.set_check_monthly_card(next_day=True)
         # logger.debug(f'check_monthly_card {monthly_card}')
         return monthly_card is not None
 

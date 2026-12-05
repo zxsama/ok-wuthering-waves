@@ -1,6 +1,7 @@
 """Offline runtime probe for the Docker adapter and headed Chrome in Xvfb."""
 
 import json
+import math
 import os
 import shutil
 import time
@@ -23,6 +24,9 @@ preferences.write_text(
     json.dumps(
         {
             "profile": {"exit_type": "Crashed", "exited_cleanly": False},
+            "partition": {"per_host_zoom_levels": {"x": {"zoom.invalid": {
+                "last_modified": "13400000000000000", "zoom_level": math.log(1.75, 1.2),
+            }}}},
             "ok_ww_smoke": {"preserve": True},
         }
     ),
@@ -116,6 +120,36 @@ try:
     assert frame.shape == (height, width, 3)
     for (x, y), color in expected_edges.items():
         assert tuple(frame[y, x, ::-1]) == color
+
+    # A saved Chromium page zoom changes CSS pixel size without changing X11.
+    # Verify the task frame and exercise the same input path used to claim a reward.
+    def load_zoomed_player(page):
+        page.route("http://zoom.invalid/**", lambda route: route.fulfill(
+            content_type="text/html", body="<style>*{margin:0}canvas{display:block;width:100vw;height:100vh}</style>"
+            "<canvas id='sr-canvas' width='320' height='180'></canvas>"))
+        page.goto("http://zoom.invalid/")
+        return page.evaluate("""() => {
+            const canvas = document.querySelector('canvas'), ctx = canvas.getContext('2d');
+            for (const [x, y, color] of [[0, 0, 'red'], [160, 0, 'lime'],
+                                        [0, 90, 'blue'], [160, 90, 'purple']]) {
+                ctx.fillStyle = color;
+                ctx.fillRect(x, y, 160, 90);
+            }
+            canvas.onpointerdown = e => window.rewardClick = [e.clientX / innerWidth, e.clientY / innerHeight];
+            return devicePixelRatio;
+        }""")
+
+    assert adapter.call_page(load_zoomed_player) == 1.75
+    frame = manager.capture_method.get_frame()
+    assert frame.shape == (height, width, 3)
+    for fx, fy, expected in [(0.1, 0.1, (255, 0, 0)), (0.9, 0.1, (0, 255, 0)),
+                             (0.1, 0.9, (0, 0, 255)), (0.55, 0.55, (128, 0, 128)),
+                             (0.9, 0.9, (128, 0, 128))]:
+        assert tuple(frame[int(fy * height), int(fx * width), ::-1]) == expected
+    manager.interaction.click(width / 2, height * 0.89)
+    cx, cy = adapter.call_page(lambda page: page.evaluate("window.rewardClick"))
+    assert abs(cx - 0.5) < 0.005 and abs(cy - 0.89) < 0.005
+    adapter.call_page(lambda page: page.goto(app_url))
 
     # Render a synthetic stream through both Welink player elements. A video
     # has real intrinsic dimensions and Chromium draws its own letterboxing.

@@ -113,6 +113,37 @@ class TestWaitLogin(unittest.TestCase):
         self.assertFalse(result)
         self.assertEqual(task.clicked, [])
 
+    def test_monthly_card_dismissal_waits_for_next_world_check_without_escape(self):
+        task = FakeLoginTask(frames=[])
+        task.in_team_and_world = Mock(side_effect=[False, False, True])
+        task.handle_monthly_card = Mock(side_effect=[True, False])
+        task.wait_login = lambda: BaseWWTask.wait_login(task)
+        task.handle_cloud_disconnect = Mock(return_value=False)
+        task.back = Mock()
+        task.in_realm = Mock(return_value=False)
+        task.ocr = Mock(return_value=[])
+
+        self.assertFalse(BaseWWTask.is_main(task))
+        self.assertTrue(BaseWWTask.is_main(task))
+        task.handle_monthly_card.assert_called_once_with()
+        task.ocr.assert_not_called()
+        task.back.assert_not_called()
+
+    def test_monthly_card_advances_day_only_after_returning_to_world(self):
+        for world_visible in (False, True):
+            with self.subTest(world_visible=world_visible):
+                task = FakeLoginTask(frames=[])
+                task.find_monthly_card = Mock(return_value=object())
+                task.click_relative = Mock()
+                task.wait_until = Mock(return_value=world_visible)
+                task.set_check_monthly_card = Mock()
+
+                self.assertTrue(BaseWWTask.handle_monthly_card(task))
+                if world_visible:
+                    task.set_check_monthly_card.assert_called_once_with(next_day=True)
+                else:
+                    task.set_check_monthly_card.assert_not_called()
+
     def test_connect_screen_retries_without_pressing_escape(self):
         connect = TextBox('点击连接')
         task = FakeLoginTask(frames=[[connect]])

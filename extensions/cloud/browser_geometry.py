@@ -7,7 +7,11 @@ from typing import Any
 # The Welink player uses a video for WebRTC and an alternative canvas for
 # enhanced rendering. Its other canvases and the landing-page videos are UI.
 _GAME_RECT = """() => {
-    const viewport = [0, 0, innerWidth, innerHeight];
+    const view = window.visualViewport;
+    const vx = Math.round(view?.offsetLeft ?? 0), vy = Math.round(view?.offsetTop ?? 0);
+    const vr = Math.round((view?.offsetLeft ?? 0) + (view?.width ?? innerWidth));
+    const vb = Math.round((view?.offsetTop ?? 0) + (view?.height ?? innerHeight));
+    const viewport = [vx, vy, vr - vx, vb - vy];
     for (const selector of ['canvas#sr-canvas', '#gmsdk-video-element', '.gmsdk-video-player']) {
         const element = document.querySelector(selector);
         if (!element || !element.checkVisibility({opacityProperty: true, visibilityProperty: true})) continue;
@@ -27,13 +31,13 @@ _GAME_RECT = """() => {
             width = nativeW * scale;
             height = nativeH * scale;
         }
-        const x = Math.max(0, Math.round(left));
-        const y = Math.max(0, Math.round(top));
-        const right = Math.min(innerWidth, Math.round(left + width));
-        const bottom = Math.min(innerHeight, Math.round(top + height));
-        if (right > x && bottom > y) return [x, y, right - x, bottom - y];
+        const x = Math.max(vx, Math.round(left));
+        const y = Math.max(vy, Math.round(top));
+        const right = Math.min(vr, Math.round(left + width));
+        const bottom = Math.min(vb, Math.round(top + height));
+        if (right > x && bottom > y) return [[x, y, right - x, bottom - y], viewport];
     }
-    return viewport;
+    return [viewport, viewport];
 }"""
 
 
@@ -46,7 +50,18 @@ class BrowserRect:
 
     @classmethod
     def from_page(cls, page: Any) -> "BrowserRect":
-        return cls(*page.evaluate(_GAME_RECT))
+        return cls.with_viewport(page)[0]
+
+    @classmethod
+    def with_viewport(cls, page: Any) -> tuple["BrowserRect", "BrowserRect"]:
+        player, viewport = page.evaluate(_GAME_RECT)
+        return cls(*player), cls(*viewport)
+
+    def image_slices(self, viewport: "BrowserRect", width: int, height: int) -> tuple[slice, slice]:
+        sx, sy = width / viewport.width, height / viewport.height
+        x, y = self.x - viewport.x, self.y - viewport.y
+        return (slice(round(y * sy), round((y + self.height) * sy)),
+                slice(round(x * sx), round((x + self.width) * sx)))
 
     def map_point(self, x: float, y: float, frame_size: tuple[int, int]) -> tuple[int, int]:
         width, height = frame_size

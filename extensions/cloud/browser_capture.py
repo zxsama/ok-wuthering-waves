@@ -10,7 +10,7 @@ lets the cloud session manage login, queueing, and tab shutdown.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from threading import Lock
 from typing import Any
 
@@ -119,12 +119,14 @@ class PlaywrightBrowserCapture:
         if page_call is None or not self.connected():
             return None
 
-        def screenshot_surface(page: Any) -> bytes:
-            bounds = BrowserRect.from_page(page)
-            return page.screenshot(type="png", full_page=False, scale="css", clip=asdict(bounds))
+        def screenshot_surface(page: Any):
+            bounds, viewport = BrowserRect.with_viewport(page)
+            # Clipping in Playwright can resize Chromium's rendering surface at
+            # non-default page zoom and cut off the right and bottom of the game.
+            return page.screenshot(type="png", full_page=False, scale="css"), bounds, viewport
 
         try:
-            screenshot = page_call(screenshot_surface)
+            screenshot, bounds, viewport = page_call(screenshot_surface)
         except Exception as exc:
             raise BrowserCaptureError(f"cannot capture cloud-game page: {exc}") from exc
 
@@ -136,7 +138,10 @@ class PlaywrightBrowserCapture:
         if decoded is None:
             raise BrowserCaptureError("Playwright screenshot is not a decodable image")
 
-        frame = self._as_bgr(decoded)
+        crop = decoded[bounds.image_slices(viewport, decoded.shape[1], decoded.shape[0])]
+        if not crop.size:
+            raise BrowserCaptureError("The player is smaller than one screenshot pixel")
+        frame = np.ascontiguousarray(self._as_bgr(crop))
         if self._output_size is not None and frame.shape[1::-1] != self._output_size:
             shrinking = frame.shape[1] > self._output_size[0] or frame.shape[0] > self._output_size[1]
             interpolation = cv2.INTER_AREA if shrinking else cv2.INTER_LINEAR

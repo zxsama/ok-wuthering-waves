@@ -31,7 +31,7 @@ class FakePage:
         return self.closed
 
     def evaluate(self, _script):
-        return (0, 0, *self.viewport)
+        return ((0, 0, *self.viewport), (0, 0, *self.viewport))
 
     def screenshot(self, **kwargs):
         self.screenshot_calls.append(kwargs)
@@ -61,7 +61,6 @@ def test_capture_resizes_to_explicit_frame_size_in_css_pixels():
     assert tuple(frame[45, 80]) == (11, 22, 233)
     assert page.screenshot_calls == [{
         "type": "png", "full_page": False, "scale": "css",
-        "clip": {"x": 0, "y": 0, "width": 200, "height": 100},
     }]
     assert capture.width == 160
     assert capture.height == 90
@@ -77,6 +76,60 @@ def test_task_executor_next_frame_accepts_cloud_capture():
         exit_event=Event(), can_capture=lambda: True, blur_overlay_processor=None,
     )
     assert np.array_equal(TaskExecutor.next_frame(executor), frame)
+
+
+def test_crops_player_in_actual_image_pixels_at_browser_zoom():
+    source = np.arange(180 * 320 * 3, dtype=np.uint8).reshape(180, 320, 3)
+    page = FakePage([png(source)])
+    # The visual viewport is offset within the page; its CSS pixels and the
+    # captured image pixels differ. The player's position is relative to the page.
+    page.evaluate = lambda _: ((25, 22, 80, 40), (5, 12, 160, 90))
+    frame = PlaywrightBrowserCapture(page).get_frame()
+    assert np.array_equal(frame, source[20:100, 40:200])
+    assert frame.flags.c_contiguous
+
+
+def test_management_snapshot_waits_for_the_running_task_capture(tmp_path):
+    from extensions.cloud.management_web.app import WebRuntime
+
+    occupied, retrying, release = Event(), Event(), Event()
+    frame = np.full((90, 160, 3), 32, dtype=np.uint8)
+
+    class Page(FakePage):
+        def screenshot(self, **kwargs):
+            occupied.set()
+            assert release.wait(timeout=3)
+            return super().screenshot(**kwargs)
+
+    class Capture(PlaywrightBrowserCapture):
+        def get_frame(self, busy_wait=0):
+            if busy_wait > 0:
+                retrying.set()
+            return super().get_frame(busy_wait)
+
+    capture = Capture(Page([png(frame)]))
+
+    def save(image, *_args, **_kwargs):
+        assert np.array_equal(image, frame)
+        path = tmp_path / "manual.png"
+        path.write_bytes(png(image))
+        return path
+
+    runtime = SimpleNamespace(
+        device_manager=SimpleNamespace(capture_method=capture),
+        ok=SimpleNamespace(config={}, screenshot=SimpleNamespace(
+            screenshot_folder=tmp_path, ui_dict={}, generate_screen_shot=save)),
+    )
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        active = pool.submit(capture.get_frame)
+        try:
+            assert occupied.wait(timeout=3)
+            snapshot = pool.submit(WebRuntime.run_tool, runtime, "capture")
+            assert retrying.wait(timeout=3)
+        finally:
+            release.set()
+        assert np.array_equal(active.result(timeout=3), frame)
+        assert snapshot.result(timeout=3)["kind"] == "capture"
 
 
 def test_capture_contention_honors_busy_wait_and_releases_after_failure():
